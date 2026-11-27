@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="ko" data-protocol="standard">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>J.A.R.V.I.S. // Tactical AI HUD</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+KR:wght@300;400;500;700&family=Orbitron:wght@500;700;900&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/css/hud.css" />
+</head>
+<body>
+  <!-- Holographic Background Layers -->
+  <div class="hud-bg-grid" aria-hidden="true"></div>
+  <div class="hud-scanlines" aria-hidden="true"></div>
+  <div class="hud-vignette" aria-hidden="true"></div>
+
+  <div class="hud-shell">
+    <!-- TOP TACTICAL BAR -->
+    <header class="top-bar">
+      <div class="brand-cluster">
+        <div class="stark-emblem" aria-hidden="true">
+          <svg viewBox="0 0 40 40" width="34" height="34">
+            <polygon points="20,2 36,11 36,29 20,38 4,29 4,11" fill="none" stroke="currentColor" stroke-width="1.8" />
+            <circle cx="20" cy="20" r="9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="14 6" />
+            <circle cx="20" cy="20" r="3.5" fill="currentColor" />
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>J.A.R.V.I.S.</h1>
+          <span class="brand-sub">MARK VIII // TACTICAL NEURAL INTERFACE</span>
+        </div>
+        <div id="connection-pill" class="status-pill standby">
+          <span class="pulse-dot"></span>
+          <span id="connection-label">STANDBY</span>
+        </div>
+      </div>
+
+      <div class="chrono-cluster">
+        <div class="clock-block">
+          <span id="hud-clock" class="hud-clock">00:00:00</span>
+          <span id="hud-date" class="hud-date">LOADING...</span>
+        </div>
+        <button id="weather-pill" class="weather-pill" title="기상 정보 새로고침">
+          <span class="weather-icon">◈</span>
+          <span id="weather-text">기상 스캔 중...</span>
+        </button>
+      </div>
+
+      <div class="top-actions">
+        <div class="protocol-switch" role="group" aria-label="HUD 프로토콜">
+          <button class="proto-btn active" data-protocol="standard" title="표준 아크 프로토콜">ARC</button>
+          <button class="proto-btn" data-protocol="combat" title="전투 마크 프로토콜">COMBAT</button>
+          <button class="proto-btn" data-protocol="stealth" title="스텔스 전술 프로토콜">STEALTH</button>
+        </div>
+        <button id="btn-sfx" class="icon-btn active" title="HUD 효과음 ON/OFF" aria-label="HUD 효과음 전환">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+          </svg>
+        </button>
+        <button id="btn-settings" class="settings-btn" title="API 키 및 자비스 설정">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          <span>설정</span>
+          <span id="apikey-badge" class="apikey-dot warn" title="API 키 상태"></span>
+        </button>
+      </div>
+    </header>
+
+    <!-- MAIN 3-COLUMN HUD GRID -->
+    <main class="hud-grid">
+      <!-- LEFT COLUMN: TELEMETRY + VISION + QUICK MATRIX -->
+      <aside class="hud-col left-col">
+        <!-- Hardware Telemetry -->
+        <section class="hud-panel telemetry-panel">
+          <div class="panel-header">
+            <span class="panel-title">SYSTEM TELEMETRY</span>
+            <span id="host-label" class="panel-tag">LOCAL PC</span>
+          </div>
+
+          <div class="gauge-grid">
+            <div class="gauge-card">
+              <div class="gauge-ring-wrap">
+                <svg class="gauge-svg" viewBox="0 0 80 80">
+                  <circle class="gauge-track" cx="40" cy="40" r="32" />
+                  <circle id="gauge-cpu" class="gauge-fill" cx="40" cy="40" r="32" />
+                </svg>
+                <div class="gauge-val"><span id="val-cpu">0</span><small>%</small></div>
+              </div>
+              <div class="gauge-label">CPU LOAD</div>
+            </div>
+
+            <div class="gauge-card">
+              <div class="gauge-ring-wrap">
+                <svg class="gauge-svg" viewBox="0 0 80 80">
+                  <circle class="gauge-track" cx="40" cy="40" r="32" />
+                  <circle id="gauge-ram" class="gauge-fill" cx="40" cy="40" r="32" />
+                </svg>
+                <div class="gauge-val"><span id="val-ram">0</span><small>%</small></div>
+              </div>
+              <div class="gauge-label" id="sub-ram">MEMORY</div>
+            </div>
+
+            <div class="gauge-card">
+              <div class="gauge-ring-wrap">
+                <svg class="gauge-svg" viewBox="0 0 80 80">
+                  <circle class="gauge-track" cx="40" cy="40" r="32" />
+                  <circle id="gauge-disk" class="gauge-fill" cx="40" cy="40" r="32" />
+                </svg>
+                <div class="gauge-val"><span id="val-disk">0</span><small>%</small></div>
+              </div>
+              <div class="gauge-label" id="sub-disk">STORAGE</div>
+            </div>
+
+            <div class="gauge-card">
+              <div class="gauge-ring-wrap">
+                <svg class="gauge-svg" viewBox="0 0 80 80">
+                  <circle class="gauge-track" cx="40" cy="40" r="32" />
+                  <circle id="gauge-bat" class="gauge-fill" cx="40" cy="40" r="32" />
+                </svg>
+                <div class="gauge-val"><span id="val-bat">100</span><small>%</small></div>
+              </div>
+              <div class="gauge-label" id="sub-bat">POWER CORE</div>
+            </div>
+          </div>
+
+          <div class="core-bars-wrap">
+            <div class="mini-label-row">
+              <span>CORE THREAD MATRIX</span>
+              <span id="net-speed">↓ 0 KB/s · ↑ 0 KB/s</span>
+            </div>
+            <div id="core-bars" class="core-bars"></div>
+          </div>
+
+          <div class="sys-specs">
+            <div class="spec-row"><span>PROCESSOR</span><span id="spec-cpu">Detecting...</span></div>
+            <div class="spec-row"><span>GRAPHICS</span><span id="spec-gpu">Detecting...</span></div>
+            <div class="spec-row"><span>UPTIME</span><span id="spec-uptime">--:--</span></div>
+          </div>
+        </section>
+
+        <!-- Optical Vision Feed (Hidden until Camera or Screen Share is active) -->
+        <section id="vision-panel" class="hud-panel vision-panel hidden">
+          <div class="panel-header">
+            <span class="panel-title">OPTICAL FEED</span>
+            <span id="vision-mode-tag" class="panel-tag live">LIVE 1 FPS</span>
+          </div>
+          <div class="vision-viewport">
+            <video id="vision-video" autoplay muted playsinline></video>
+            <div class="vision-reticle" aria-hidden="true"></div>
+            <button id="btn-stop-vision" class="vision-close" title="영상 송출 중단">✕</button>
+          </div>
+        </section>
+
+        <!-- Quick PC Control Matrix -->
+        <section class="hud-panel quick-panel">
+          <div class="panel-header">
+            <span class="panel-title">PC CONTROL MATRIX</span>
+            <span class="panel-tag">DIRECT</span>
+          </div>
+          <div class="quick-grid">
+            <button class="quick-btn" data-tool="get_system_diagnostics">
+              <span class="q-code">01</span><span>시스템 진단</span>
+            </button>
+            <button class="quick-btn" data-tool="get_weather">
+              <span class="q-code">02</span><span>현재 날씨</span>
+            </button>
+            <button class="quick-btn" data-tool="launch_application" data-arg-app="chrome">
+              <span class="q-code">03</span><span>크롬 실행</span>
+            </button>
+            <button class="quick-btn" data-tool="launch_application" data-arg-app="notepad">
+              <span class="q-code">04</span><span>메모장</span>
+            </button>
+            <button class="quick-btn" data-tool="launch_application" data-arg-app="calculator">
+              <span class="q-code">05</span><span>계산기</span>
+            </button>
+            <button class="quick-btn" data-tool="launch_application" data-arg-app="explorer">
+              <span class="q-code">06</span><span>파일 탐색기</span>
+            </button>
+            <button class="quick-btn" data-tool="control_volume" data-arg-action="up">
+              <span class="q-code">07</span><span>볼륨 +</span>
+            </button>
+            <button class="quick-btn" data-tool="control_volume" data-arg-action="down">
+              <span class="q-code">08</span><span>볼륨 -</span>
+            </button>
+          </div>
+        </section>
+      </aside>
+
+      <!-- CENTER STAGE: ARC REACTOR CORE + SUBTITLES + VOICE DOCK -->
+      <section class="center-stage">
+        <div class="reactor-header-tags">
+          <span id="model-tag" class="mono-tag">ENGINE: GEMINI-3.8-LIVE</span>
+          <span id="voice-tag" class="mono-tag">VOICE: CHARON</span>
+        </div>
+
+        <div id="reactor-container" class="reactor-container" role="button" tabindex="0" title="클릭하여 자비스 실시간 음성 연결/해제">
+          <canvas id="reactor-canvas"></canvas>
+          <div class="reactor-overlay-info">
+            <div id="reactor-state-code" class="reactor-state-code">STANDBY</div>
+            <div id="reactor-state-sub" class="reactor-state-sub">아크 리액터를 클릭하여 기동</div>
+          </div>
+        </div>
+
+        <!-- Live Real-Time Subtitles -->
+        <div id="subtitle-box" class="subtitle-box">
+          <div id="subtitle-role" class="subtitle-role">J.A.R.V.I.S.</div>
+          <div id="subtitle-text" class="subtitle-text">시스템이 대기 중입니다. 아크 리액터를 클릭해 음성으로 대화하거나 아래 입력창에 명령을 입력하십시오.</div>
+        </div>
+
+        <!-- Voice & Vision Control Dock -->
+        <div class="control-dock">
+          <button id="btn-power" class="dock-btn primary" title="실시간 음성 세션 시작 / 종료">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2">
+              <path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path>
+              <line x1="12" y1="2" x2="12" y2="12"></line>
+            </svg>
+            <span id="btn-power-label">자비스 기동</span>
+          </button>
+
+          <button id="btn-mic" class="dock-btn" disabled title="마이크 음소거 / 해제">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+              <line x1="12" y1="19" x2="12" y2="23"></line>
+              <line x1="8" y1="23" x2="16" y2="23"></line>
+            </svg>
+            <span>마이크</span>
+          </button>
+
+          <button id="btn-camera" class="dock-btn" title="웹캠 비전 전송 (Gemini Live)">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M23 7l-7 5 7 5V7z"></path>
+              <rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect>
+            </svg>
+            <span>웹캠</span>
+          </button>
+
+          <button id="btn-screen" class="dock-btn" title="내 PC 화면 공유 분석 (Gemini Live)">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+              <line x1="8" y1="21" x2="16" y2="21"></line>
+              <line x1="12" y1="17" x2="12" y2="21"></line>
+            </svg>
+            <span>화면 공유</span>
+          </button>
+
+          <button id="btn-wake" class="dock-btn" title="'자비스' 음성 호출어 대기 모드">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="2"></circle>
+              <path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"></path>
+            </svg>
+            <span>호출어</span>
+          </button>
+
+          <button id="btn-interrupt" class="dock-btn danger" title="자비스 응답 즉시 중단">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+              <rect x="6" y="6" width="12" height="12" rx="1.5"></rect>
+            </svg>
+            <span>중단</span>
+          </button>
+        </div>
+
+        <!-- Direct Text Command Input -->
+        <form id="command-form" class="command-bar">
+          <span class="cmd-prompt">&gt;_</span>
+          <input
+            id="command-input"
+            type="text"
+            autocomplete="off"
+            placeholder="명령을 입력하거나 마이크로 말하세요 (예: 시스템 진단, 서울 날씨, 3분 타이머, 전투 모드)..."
+          />
+          <button type="submit" class="cmd-send-btn">TRANSMIT</button>
+        </form>
+      </section>
+
+      <!-- RIGHT COLUMN: COMMS LOG + ACTIVE TIMERS + MISSION QUEUE -->
+      <aside class="hud-col right-col">
+        <!-- Neural Comms & Tool Log -->
+        <section class="hud-panel log-panel">
+          <div class="panel-header">
+            <span class="panel-title">NEURAL COMMS LOG</span>
+            <button id="btn-clear-log" class="mini-btn" title="대화 기록 지우기">CLEAR</button>
+          </div>
+          <div id="comms-log" class="comms-log"></div>
+        </section>
+
+        <!-- Active Timers (auto-shows when timers exist) -->
+        <section id="timers-panel" class="hud-panel timers-panel hidden">
+          <div class="panel-header">
+            <span class="panel-title">ACTIVE TIMERS</span>
+            <span class="panel-tag live">SYNC</span>
+          </div>
+          <div id="timers-list" class="timers-list"></div>
+        </section>
+
+        <!-- Mission Queue (Tasks) -->
+        <section class="hud-panel mission-panel">
+          <div class="panel-header">
+            <span class="panel-title">MISSION QUEUE</span>
+            <span id="task-count-tag" class="panel-tag">0 ACTIVE</span>
+          </div>
+          <form id="task-form" class="task-add-row">
+            <input id="task-input" type="text" placeholder="새 임무/할 일 추가..." autocomplete="off" />
+            <button type="submit" class="mini-btn accent">+ ADD</button>
+          </form>
+          <div id="task-list" class="task-list"></div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <!-- SETTINGS MODAL -->
+  <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="settings-title">J.A.R.V.I.S. CORE CONFIGURATION</h2>
+          <p class="modal-sub">Gemini 3.8 Live API 키 및 음성·페르소나 설정 (로컬 .env에 안전하게 저장됩니다)</p>
+        </div>
+        <button id="btn-close-settings" class="modal-close" aria-label="닫기">✕</button>
+      </div>
+
+      <form id="settings-form" class="settings-form">
+        <div class="form-group">
+          <label for="cfg-apikey">
+            Gemini API Key
+            <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="ext-link">API 키 발급받기 ↗</a>
+          </label>
+          <div class="key-input-row">
+            <input id="cfg-apikey" type="password" placeholder="AIza... (변경 시에만 새로 입력)" autocomplete="off" />
+            <button type="button" id="btn-clear-key" class="mini-btn danger-outline">키 삭제</button>
+          </div>
+          <small id="cfg-apikey-status" class="field-hint">현재 상태 확인 중...</small>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="cfg-model">Gemini Live 모델</label>
+            <select id="cfg-model"></select>
+          </div>
+
+          <div class="form-group">
+            <label for="cfg-voice">자비스 음성</label>
+            <select id="cfg-voice"></select>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="cfg-username">사용자 호칭</label>
+            <input id="cfg-username" type="text" placeholder="사장님 / 토니" />
+          </div>
+
+          <div class="form-group">
+            <label for="cfg-city">기본 기상 도시</label>
+            <input id="cfg-city" type="text" placeholder="Seoul" />
+          </div>
+        </div>
+
+        <div class="form-row" id="thinking-row">
+          <div class="form-group">
+            <label for="cfg-thinking">심층 추론 강도 (Extended Thinking 전용)</label>
+            <select id="cfg-thinking">
+              <option value="low">Low — 빠른 반응 + 백그라운드 추론</option>
+              <option value="medium">Medium — 균형 잡힌 심층 추론</option>
+              <option value="high">High — 최대 추론 깊이</option>
+            </select>
+          </div>
+
+          <div class="form-group checkbox-group">
+            <label class="checkbox-label">
+              <input id="cfg-search" type="checkbox" checked />
+              <span>Google 실시간 웹 검색 그라운딩 활성화</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <span class="modal-tip">※ API 키가 없어도 로컬 음성/텍스트 PC 제어 모드로 바로 테스트할 수 있습니다.</span>
+          <div class="modal-btns">
+            <button type="button" id="btn-cancel-settings" class="dock-btn">취소</button>
+            <button type="submit" class="dock-btn primary">저장 및 적용</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Hidden canvas for 1 FPS vision frame capture -->
+  <canvas id="vision-capture-canvas" class="hidden"></canvas>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>
