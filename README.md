@@ -25,12 +25,21 @@
   - Gemini API 키를 입력하기 전에도 브라우저 음성 인식 + 로컬 PC 명령 엔진으로 바로 테스트 가능
   - `"자비스"` 음성 호출어 대기 모드 지원
 
+## 사전 요구사항
+
+- Windows 10 / 11
+- [Node.js](https://nodejs.org/) (v18 이상 권장)
+
 ## 실행 방법
 
-1. **원클릭 실행**: 폴더 안의 `start-jarvis.bat`을 더블클릭하거나, 터미널에서 아래 명령을 실행합니다.
-   ```powershell
-   npm.cmd start
-   ```
+1. **원클릭 실행 (권장)**: 폴더 안의 `start-jarvis.bat`을 더블클릭합니다.
+   - 최초 실행 시 `node_modules`가 없으면 필요한 패키지를 자동으로 설치한 뒤 서버와 브라우저를 실행합니다.
+   - 터미널에서 직접 실행할 경우 아래 명령을 순서대로 입력합니다.
+     ```powershell
+     npm install
+     npm start
+     ```
+     *(PowerShell 스크립트 실행 정책 제한이 있는 경우 `npm.cmd install`, `npm.cmd start`를 사용하세요.)*
 2. 브라우저에서 **`http://localhost:3085`** 에 접속합니다.
 3. 우측 상단 **`⚙ 설정`** 버튼을 눌러 [Google AI Studio](https://aistudio.google.com/apikey)에서 발급받은 `GEMINI_API_KEY`를 입력하면 **Gemini 3.8 Live 초저지연 실시간 음성 대화**가 활성화됩니다. (키는 로컬 `.env` 파일에만 저장됩니다.)
 
