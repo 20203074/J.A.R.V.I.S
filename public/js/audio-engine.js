@@ -56,14 +56,66 @@ export class JarvisAudioEngine {
     this.nextPlayTime = 0;
     this.activeSources = new Set();
 
-    // Local SpeechRecognition / Wake word
+    // Local SpeechRecognition / Wake word state
     this.SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition || null;
     this.wakeRecognition = null;
     this.localRecognition = null;
     this.wakeEnabled = false;
     this.localListening = false;
+    this.localMuted = false;
+
+    this._localRecToken = 0;
+    this._localRestartTimer = null;
+    this._localCallbacks = null;
+    this._localNetworkErrors = 0;
+    this._localSessionStartedAt = 0;
+    this._localPausedForTts = false;
+    this._ttsActive = false;
+    this._ttsResumeTimer = null;
+    this._ttsStartCheckTimer = null;
+    this._ttsWatchdogTimer = null;
+
+    this._wakeRecToken = 0;
+    this._wakeRestartTimer = null;
+    this._wakeNetworkErrors = 0;
+    this._wakeSessionStartedAt = 0;
 
     this.freqScratch = new Uint8Array(64);
+  }
+
+  _describeSpeechError(errorCode) {
+    switch (errorCode) {
+      case 'not-allowed':
+        return {
+          fatal: true,
+          message: '마이크 권한이 거부되었습니다. 브라우저 주소창 왼쪽 아이콘에서 마이크 권한을 허용한 뒤 다시 시도해 주세요.',
+        };
+      case 'service-not-allowed':
+        return {
+          fatal: true,
+          message: '이 브라우저에서 Web Speech 음성 인식 서비스가 차단되어 있습니다. Chrome에서 실행하거나 ⚙ 설정에서 Gemini API 키를 연결해 주세요.',
+        };
+      case 'audio-capture':
+        return {
+          fatal: true,
+          message: '사용 가능한 마이크를 찾지 못했습니다. Windows 마이크 연결 및 개인정보 설정을 확인해 주세요.',
+        };
+      case 'language-not-supported':
+        return {
+          fatal: true,
+          message: '현재 브라우저가 한국어(ko-KR) 음성 인식을 지원하지 않습니다.',
+        };
+      case 'network':
+        return {
+          fatal: false,
+          message: '브라우저 내장 음성 인식(Web Speech API) 서버에 연결할 수 없습니다. (Edge/Brave 또는 네트워크 제한 환경에서 자주 발생합니다.) Chrome에서 실행하거나, ⚙ 설정에서 Gemini API 키를 연결하면 브라우저 음성 인식 없이 직접 음성 대화가 가능합니다. 아래 텍스트 명령창은 바로 사용할 수 있습니다.',
+        };
+      default:
+        return {
+          fatal: false,
+          message: `음성 인식 오류(${errorCode})가 발생했습니다.`,
+        };
+    }
   }
 
   async ensurePlaybackContext() {
@@ -95,8 +147,16 @@ export class JarvisAudioEngine {
     });
 
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    this.captureCtx = new AudioCtx();
-    await this.captureCtx.audioWorklet.addModule('/audio/pcm-capture-worklet.js');
+    try {
+      this.captureCtx = new AudioCtx();
+      if (this.captureCtx.state === 'suspended') {
+        await this.captureCtx.resume();
+      }
+      await this.captureCtx.audioWorklet.addModule('/audio/pcm-capture-worklet.js');
+    } catch (err) {
+      this.stopMic();
+      throw err;
+    }
 
     const source = this.captureCtx.createMediaStreamSource(this.micStream);
     this.inputAnalyser = this.captureCtx.createAnalyser();
@@ -205,9 +265,17 @@ export class JarvisAudioEngine {
       window.speechSynthesis.cancel();
     }
 
+    clearTimeout(this._ttsStartCheckTimer);
+    clearTimeout(this._ttsWatchdogTimer);
+    this._ttsActive = false;
+
     if (this.isSpeaking) {
       this.isSpeaking = false;
       this.onSpeakingChange(false);
+    }
+
+    if (this._localPausedForTts) {
+      this._finishTtsPause(180);
     }
   }
 
@@ -237,9 +305,18 @@ export class JarvisAudioEngine {
 
   /**
    * Local TTS fallback via Web Speech API (used in Local Mode)
+   * Automatically pauses local SpeechRecognition while speaking to prevent echo loops
+   * and Windows audio-device switching errors.
    */
   speakLocalText(text) {
     if (!window.speechSynthesis || !text) return;
+
+    this._ttsActive = true;
+    this._pauseLocalForTts();
+    clearTimeout(this._ttsStartCheckTimer);
+    clearTimeout(this._ttsWatchdogTimer);
+    clearTimeout(this._ttsResumeTimer);
+
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(text);
     utter.lang = 'ko-KR';
@@ -252,61 +329,187 @@ export class JarvisAudioEngine {
       voices.find((v) => /ko/i.test(v.lang));
     if (preferred) utter.voice = preferred;
 
+    let started = false;
+    let done = false;
+    const onSpeechDone = () => {
+      if (done) return;
+      done = true;
+      this._ttsActive = false;
+      clearTimeout(this._ttsStartCheckTimer);
+      clearTimeout(this._ttsWatchdogTimer);
+      this.isSpeaking = false;
+      this.onSpeakingChange(false);
+      this._finishTtsPause(380);
+    };
+
     utter.onstart = () => {
+      started = true;
+      clearTimeout(this._ttsStartCheckTimer);
       this.isSpeaking = true;
       this.onSpeakingChange(true);
     };
-    utter.onend = () => {
-      this.isSpeaking = false;
-      this.onSpeakingChange(false);
-    };
-    utter.onerror = () => {
-      this.isSpeaking = false;
-      this.onSpeakingChange(false);
-    };
+    utter.onend = onSpeechDone;
+    utter.onerror = onSpeechDone;
+
+    // If browser blocks TTS or no voice starts within 2s, release mic pause promptly
+    this._ttsStartCheckTimer = setTimeout(() => {
+      if (!started && !done && !window.speechSynthesis.speaking) {
+        onSpeechDone();
+      }
+    }, 2000);
+
+    // Watchdog in case Chromium drops SpeechSynthesisUtterance.onend
+    const watchdogMs = Math.min(25000, Math.max(4500, text.length * 160 + 2500));
+    this._ttsWatchdogTimer = setTimeout(() => {
+      if (!done && !window.speechSynthesis.speaking) {
+        onSpeechDone();
+      }
+    }, watchdogMs);
+
     window.speechSynthesis.speak(utter);
   }
 
-  /**
-   * Local single/continuous Korean SpeechRecognition for Local Fallback Mode
-   */
-  startLocalSpeechRecognition({ onInterim, onFinal, onEnd, onError }) {
-    if (!this.SpeechRec) {
-      onError?.('이 브라우저는 Web Speech API 음성 인식을 지원하지 않습니다.');
+  _pauseLocalForTts() {
+    this._localPausedForTts = true;
+    clearTimeout(this._ttsResumeTimer);
+    clearTimeout(this._localRestartTimer);
+    this._teardownLocalRecognitionInstance();
+  }
+
+  _finishTtsPause(delayMs = 380) {
+    clearTimeout(this._ttsResumeTimer);
+    this._ttsResumeTimer = setTimeout(() => {
+      this._localPausedForTts = false;
+      if (this.localListening && !this.localMuted) {
+        this._spawnLocalRecognition();
+      }
+    }, delayMs);
+  }
+
+  _teardownLocalRecognitionInstance() {
+    this._localRecToken += 1;
+    if (this.localRecognition) {
+      const old = this.localRecognition;
+      this.localRecognition = null;
+      old.onstart = null;
+      old.onresult = null;
+      old.onerror = null;
+      old.onend = null;
+      try { old.abort(); } catch {}
+    }
+  }
+
+  _scheduleLocalRestart(delayMs) {
+    clearTimeout(this._localRestartTimer);
+    if (!this.localListening || this.localMuted || this._localPausedForTts) return;
+    this._localRestartTimer = setTimeout(() => {
+      if (this.localListening && !this.localMuted && !this._localPausedForTts) {
+        this._spawnLocalRecognition();
+      }
+    }, delayMs);
+  }
+
+  _spawnLocalRecognition() {
+    if (!this.SpeechRec || !this.localListening || this.localMuted || this._localPausedForTts) {
       return false;
     }
-    this.stopLocalSpeechRecognition();
-    this.localListening = true;
+
+    this._teardownLocalRecognitionInstance();
+    const token = this._localRecToken;
+    const callbacks = this._localCallbacks || {};
 
     const rec = new this.SpeechRec();
     rec.lang = 'ko-KR';
     rec.continuous = true;
     rec.interimResults = true;
+    rec.maxAlternatives = 1;
+
+    let sessionErrored = false;
+    let shouldStopAfterEnd = false;
+    let restartDelayMs = 400;
+
+    rec.onstart = () => {
+      if (token !== this._localRecToken) return;
+      this._localSessionStartedAt = Date.now();
+      callbacks.onStateChange?.('listening');
+    };
 
     rec.onresult = (event) => {
+      if (token !== this._localRecToken || this._localPausedForTts || this.localMuted) return;
+      this._localNetworkErrors = 0;
       let interim = '';
       for (let i = event.resultIndex; i < event.results.length; i++) {
-        const transcript = event.results[i][0].transcript;
+        const transcript = event.results[i][0]?.transcript || '';
         if (event.results[i].isFinal) {
-          onFinal?.(transcript.trim());
+          const clean = transcript.trim();
+          if (clean) callbacks.onFinal?.(clean);
         } else {
           interim += transcript;
         }
       }
-      if (interim) onInterim?.(interim.trim());
+      if (interim.trim()) callbacks.onInterim?.(interim.trim());
     };
 
     rec.onerror = (event) => {
-      if (event.error !== 'no-speech' && event.error !== 'aborted') {
-        onError?.(`음성 인식 오류: ${event.error}`);
+      if (token !== this._localRecToken) return;
+      const errCode = event?.error || 'unknown';
+
+      // Normal silence or intentional pause/abort — never spam error logs
+      if (errCode === 'no-speech' || errCode === 'aborted') {
+        return;
+      }
+
+      sessionErrored = true;
+      const info = this._describeSpeechError(errCode);
+
+      if (info.fatal) {
+        shouldStopAfterEnd = true;
+        this.localListening = false;
+        callbacks.onError?.(info.message, { code: errCode, fatal: true });
+        return;
+      }
+
+      if (errCode === 'network') {
+        // Only reset count if previous session stayed healthy for >5s
+        if (this._localSessionStartedAt && Date.now() - this._localSessionStartedAt > 5000) {
+          this._localNetworkErrors = 0;
+        }
+        this._localNetworkErrors += 1;
+
+        if (this._localNetworkErrors <= 2) {
+          restartDelayMs = this._localNetworkErrors * 1500;
+          callbacks.onStateChange?.('reconnecting', `음성 인식 재연결 시도 중 (${this._localNetworkErrors}/2)...`);
+        } else {
+          shouldStopAfterEnd = true;
+          this.localListening = false;
+          callbacks.onError?.(info.message, { code: errCode, fatal: true });
+        }
+        return;
+      }
+
+      // Unknown transient error: retry once with backoff, then stop cleanly
+      this._localNetworkErrors += 1;
+      if (this._localNetworkErrors <= 2) {
+        restartDelayMs = 1500;
+      } else {
+        shouldStopAfterEnd = true;
+        this.localListening = false;
+        callbacks.onError?.(info.message, { code: errCode, fatal: true });
       }
     };
 
     rec.onend = () => {
-      if (this.localListening) {
-        try { rec.start(); } catch {}
-      } else {
-        onEnd?.();
+      if (token !== this._localRecToken) return;
+      this.localRecognition = null;
+
+      if (this._localSessionStartedAt && !sessionErrored && Date.now() - this._localSessionStartedAt > 5000) {
+        this._localNetworkErrors = 0;
+      }
+
+      if (this.localListening && !shouldStopAfterEnd && !this.localMuted && !this._localPausedForTts) {
+        this._scheduleLocalRestart(restartDelayMs);
+      } else if (!this.localListening) {
+        callbacks.onEnd?.();
       }
     };
 
@@ -315,70 +518,186 @@ export class JarvisAudioEngine {
       rec.start();
       return true;
     } catch (err) {
+      if (token !== this._localRecToken) return false;
+      this.localRecognition = null;
+      this._localNetworkErrors += 1;
+      if (this._localNetworkErrors <= 2) {
+        this._scheduleLocalRestart(600);
+        return true;
+      }
       this.localListening = false;
-      onError?.(err.message);
+      callbacks.onError?.(`음성 인식을 시작하지 못했습니다: ${err.message}`, { code: 'start-failed', fatal: true });
       return false;
+    }
+  }
+
+  /**
+   * Local continuous Korean SpeechRecognition for Local Fallback Mode
+   */
+  startLocalSpeechRecognition({ onInterim, onFinal, onEnd, onError, onStateChange } = {}) {
+    if (!this.SpeechRec) {
+      onError?.('이 브라우저는 Web Speech API 음성 인식을 지원하지 않습니다. Chrome에서 실행하거나 텍스트 입력창을 사용해 주세요.', {
+        code: 'unsupported',
+        fatal: true,
+      });
+      return false;
+    }
+    this.stopLocalSpeechRecognition();
+    this.localListening = true;
+    this.localMuted = false;
+    this._localNetworkErrors = 0;
+    this._localCallbacks = { onInterim, onFinal, onEnd, onError, onStateChange };
+
+    // If Jarvis greeting TTS is already active, stay armed and open mic cleanly right after TTS finishes
+    if (this._ttsActive) {
+      this._localPausedForTts = true;
+      return true;
+    }
+
+    return this._spawnLocalRecognition();
+  }
+
+  setLocalMuted(muted) {
+    this.localMuted = Boolean(muted);
+    if (this.localMuted) {
+      clearTimeout(this._localRestartTimer);
+      this._teardownLocalRecognitionInstance();
+    } else if (this.localListening && !this._localPausedForTts) {
+      this._localNetworkErrors = 0;
+      this._spawnLocalRecognition();
     }
   }
 
   stopLocalSpeechRecognition() {
     this.localListening = false;
-    if (this.localRecognition) {
-      try { this.localRecognition.stop(); } catch {}
-      this.localRecognition = null;
+    this.localMuted = false;
+    this._localPausedForTts = false;
+    clearTimeout(this._localRestartTimer);
+    clearTimeout(this._ttsResumeTimer);
+    this._teardownLocalRecognitionInstance();
+  }
+
+  _teardownWakeRecognitionInstance() {
+    this._wakeRecToken += 1;
+    if (this.wakeRecognition) {
+      const old = this.wakeRecognition;
+      this.wakeRecognition = null;
+      old.onstart = null;
+      old.onresult = null;
+      old.onerror = null;
+      old.onend = null;
+      try { old.abort(); } catch {}
     }
   }
 
   /**
    * Continuous Wake-Word listener ("자비스" / "jarvis")
    */
-  startWakeWord(onWake) {
+  startWakeWord(onWake, { onError } = {}) {
     if (!this.SpeechRec) return false;
     this.stopWakeWord();
     this.wakeEnabled = true;
+    this._wakeNetworkErrors = 0;
 
-    const rec = new this.SpeechRec();
-    rec.lang = 'ko-KR';
-    rec.continuous = true;
-    rec.interimResults = true;
+    const spawnWake = () => {
+      if (!this.wakeEnabled) return false;
+      this._teardownWakeRecognitionInstance();
+      const token = this._wakeRecToken;
 
-    rec.onresult = (event) => {
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const text = event.results[i][0].transcript.toLowerCase();
-        if (/(자비스|자비|jarvis|헤이\s*자비스|hey\s*jarvis)/i.test(text)) {
-          this.stopWakeWord();
-          onWake?.();
+      const rec = new this.SpeechRec();
+      rec.lang = 'ko-KR';
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+
+      let sessionErrored = false;
+      let shouldStopAfterEnd = false;
+      let restartDelayMs = 450;
+
+      rec.onstart = () => {
+        if (token !== this._wakeRecToken) return;
+        this._wakeSessionStartedAt = Date.now();
+      };
+
+      rec.onresult = (event) => {
+        if (token !== this._wakeRecToken || !this.wakeEnabled) return;
+        this._wakeNetworkErrors = 0;
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const text = (event.results[i][0]?.transcript || '').toLowerCase();
+          if (/(자비스|자비|jarvis|헤이\s*자비스|hey\s*jarvis)/i.test(text)) {
+            this.stopWakeWord();
+            // Let browser finish releasing the recognition slot before starting active voice session
+            setTimeout(() => onWake?.(), 260);
+            return;
+          }
+        }
+      };
+
+      rec.onerror = (event) => {
+        if (token !== this._wakeRecToken) return;
+        const errCode = event?.error || 'unknown';
+        if (errCode === 'no-speech' || errCode === 'aborted') return;
+
+        sessionErrored = true;
+        const info = this._describeSpeechError(errCode);
+
+        if (info.fatal) {
+          shouldStopAfterEnd = true;
+          this.wakeEnabled = false;
+          onError?.(info.message, { code: errCode, fatal: true });
           return;
         }
+
+        if (this._wakeSessionStartedAt && Date.now() - this._wakeSessionStartedAt > 5000) {
+          this._wakeNetworkErrors = 0;
+        }
+        this._wakeNetworkErrors += 1;
+
+        if (this._wakeNetworkErrors <= 2) {
+          restartDelayMs = this._wakeNetworkErrors * 1500;
+        } else {
+          shouldStopAfterEnd = true;
+          this.wakeEnabled = false;
+          onError?.(info.message, { code: errCode, fatal: true });
+        }
+      };
+
+      rec.onend = () => {
+        if (token !== this._wakeRecToken) return;
+        this.wakeRecognition = null;
+
+        if (this._wakeSessionStartedAt && !sessionErrored && Date.now() - this._wakeSessionStartedAt > 5000) {
+          this._wakeNetworkErrors = 0;
+        }
+
+        if (this.wakeEnabled && !shouldStopAfterEnd) {
+          clearTimeout(this._wakeRestartTimer);
+          this._wakeRestartTimer = setTimeout(() => {
+            if (this.wakeEnabled) spawnWake();
+          }, restartDelayMs);
+        }
+      };
+
+      this.wakeRecognition = rec;
+      try {
+        rec.start();
+        return true;
+      } catch (err) {
+        if (token !== this._wakeRecToken) return false;
+        this.wakeRecognition = null;
+        this.wakeEnabled = false;
+        onError?.(`호출어 대기 시작 실패: ${err.message}`, { code: 'start-failed', fatal: true });
+        return false;
       }
     };
 
-    rec.onend = () => {
-      if (this.wakeEnabled) {
-        setTimeout(() => {
-          if (this.wakeEnabled) {
-            try { rec.start(); } catch {}
-          }
-        }, 350);
-      }
-    };
-
-    this.wakeRecognition = rec;
-    try {
-      rec.start();
-      return true;
-    } catch {
-      this.wakeEnabled = false;
-      return false;
-    }
+    return spawnWake();
   }
 
   stopWakeWord() {
     this.wakeEnabled = false;
-    if (this.wakeRecognition) {
-      try { this.wakeRecognition.stop(); } catch {}
-      this.wakeRecognition = null;
-    }
+    clearTimeout(this._wakeRestartTimer);
+    this._teardownWakeRecognitionInstance();
   }
 
   /**

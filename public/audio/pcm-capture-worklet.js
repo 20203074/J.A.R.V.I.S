@@ -12,6 +12,7 @@ class Pcm16CaptureProcessor extends AudioWorkletProcessor {
     this.writeOffset = 0;
     this.phase = 0;
     this.lastSample = 0;
+    this.sumSq = 0;
   }
 
   process(inputs) {
@@ -21,7 +22,6 @@ class Pcm16CaptureProcessor extends AudioWorkletProcessor {
     }
 
     const channel = input[0];
-    let sumSq = 0;
 
     // Linear resampling from native sampleRate -> 16kHz
     while (this.phase < channel.length) {
@@ -30,17 +30,17 @@ class Pcm16CaptureProcessor extends AudioWorkletProcessor {
       const s0 = idx === 0 ? this.lastSample : channel[idx - 1];
       const s1 = channel[idx];
       const sample = s0 + (s1 - s0) * frac;
-      sumSq += sample * sample;
+      this.sumSq += sample * sample;
 
       const clamped = Math.max(-1, Math.min(1, sample));
       this.buffer[this.writeOffset++] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
 
       if (this.writeOffset >= this.chunkSamples) {
         const out = this.buffer.slice(0);
-        const rms = Math.sqrt(sumSq / this.chunkSamples);
+        const rms = Math.sqrt(this.sumSq / this.chunkSamples);
         this.port.postMessage({ pcm: out.buffer, rms }, [out.buffer]);
         this.writeOffset = 0;
-        sumSq = 0;
+        this.sumSq = 0;
       }
 
       this.phase += this.ratio;

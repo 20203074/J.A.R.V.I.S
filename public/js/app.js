@@ -138,7 +138,11 @@ const audioEngine = new JarvisAudioEngine({
     } else if (appState.liveConnected) {
       setReactorUI('listening', 'LIVE LISTENING', '음성 스트림 수신 중 — 자유롭게 말씀하세요');
     } else if (appState.localVoiceMode) {
-      setReactorUI('local', 'LOCAL VOICE', '로컬 음성 명령 대기 중');
+      if (appState.micMuted) {
+        setReactorUI('local', 'TEXT READY', '텍스트 명령 대기 중 (마이크 버튼으로 음성 재시도)');
+      } else {
+        setReactorUI('local', 'LOCAL VOICE', '로컬 음성 명령 대기 중');
+      }
     } else {
       setReactorUI('standby', 'STANDBY', '아크 리액터를 클릭하여 기동');
     }
@@ -445,7 +449,7 @@ function updatePowerControls() {
   const active = appState.liveConnected || appState.localVoiceMode;
   els.btnPower.classList.toggle('active', active);
   els.btnPowerLabel.textContent = active ? '연결 해제' : '자비스 기동';
-  els.btnMic.disabled = !appState.liveConnected;
+  els.btnMic.disabled = !active;
   els.btnMic.classList.toggle('muted', appState.micMuted);
   els.btnMic.querySelector('span').textContent = appState.micMuted ? '음소거됨' : '마이크';
 
@@ -459,6 +463,37 @@ function updatePowerControls() {
     els.connectionPill.className = 'status-pill standby';
     els.connectionLabel.textContent = 'STANDBY';
   }
+}
+
+function startLocalVoiceChannel() {
+  return audioEngine.startLocalSpeechRecognition({
+    onInterim: (txt) => setSubtitle('USER (LISTENING...)', txt),
+    onFinal: (txt) => {
+      if (!txt) return;
+      setSubtitle('USER', txt);
+      appendLog('user', 'USER (VOICE)', txt);
+      wsSend({ type: 'text_input', text: txt });
+    },
+    onStateChange: (state, detail) => {
+      if (!appState.localVoiceMode || audioEngine.isSpeaking) return;
+      if (state === 'reconnecting') {
+        setReactorUI('local', 'RECONNECTING', detail || '음성 인식 재연결 중...');
+      } else if (state === 'listening') {
+        appState.micMuted = false;
+        updatePowerControls();
+        setReactorUI('local', 'LOCAL VOICE', '로컬 음성 명령 수신 중 — "시스템 진단", "날씨", "전투 모드" 등을 말해보세요');
+      }
+    },
+    onError: (msg, meta = {}) => {
+      appendLog('system', 'VOICE NOTICE', msg);
+      if (meta.fatal && appState.localVoiceMode) {
+        appState.micMuted = true;
+        updatePowerControls();
+        setSubtitle('LOCAL TEXT MODE', msg);
+        setReactorUI('local', 'TEXT READY', '음성 인식 일시 중단 — 마이크 버튼으로 재시도하거나 아래에 입력');
+      }
+    },
+  });
 }
 
 async function powerOnJarvis() {
@@ -481,6 +516,7 @@ async function powerOnJarvis() {
   } else {
     // Instant Local Fallback Voice Mode (works out of the box with 0 API key!)
     appState.localVoiceMode = true;
+    appState.micMuted = false;
     audioEngine.playSfx('connect');
     updatePowerControls();
     setReactorUI('local', 'LOCAL VOICE', '로컬 음성 명령 수신 중 — "시스템 진단", "날씨", "전투 모드" 등을 말해보세요');
@@ -489,20 +525,13 @@ async function powerOnJarvis() {
       'LOCAL MODE ACTIVE',
       'Gemini API 키가 미설정되어 로컬 음성 비서 모드로 기동했습니다. 설정(⚙)에서 API 키를 등록하면 Gemini 3.8 Live 초저지연 대화와 비전이 활성화됩니다.'
     );
+    // Start greeting TTS first; local speech recognition automatically waits until TTS ends to prevent echo
     audioEngine.speakLocalText(`자비스 로컬 시스템 기동 완료. 말씀하십시오, ${appState.config?.userName || '사장님'}.`);
 
-    const started = audioEngine.startLocalSpeechRecognition({
-      onInterim: (txt) => setSubtitle('USER (LISTENING...)', txt),
-      onFinal: (txt) => {
-        if (!txt) return;
-        setSubtitle('USER', txt);
-        appendLog('user', 'USER (VOICE)', txt);
-        wsSend({ type: 'text_input', text: txt });
-      },
-      onError: (msg) => appendLog('system', 'VOICE NOTICE', msg),
-    });
-
+    const started = startLocalVoiceChannel();
     if (!started) {
+      appState.micMuted = true;
+      updatePowerControls();
       setSubtitle('LOCAL TEXT MODE', '음성 인식이 지원되지 않아 텍스트 명령 모드로 대기합니다.');
     }
   }
@@ -631,6 +660,9 @@ function connectWebSocket() {
 
   ws.onclose = () => {
     appState.wsReady = false;
+    if (appState.liveConnected) {
+      audioEngine.stopMic();
+    }
     appState.liveConnected = false;
     updatePowerControls();
     setTimeout(connectWebSocket, 1500);
@@ -775,13 +807,34 @@ els.reactorContainer.addEventListener('keydown', (e) => {
 });
 
 els.btnMic.addEventListener('click', () => {
-  if (!appState.liveConnected) return;
-  appState.micMuted = !appState.micMuted;
-  audioEngine.setMuted(appState.micMuted);
-  if (appState.micMuted) {
-    wsSend({ type: 'audio_end' });
+  if (appState.liveConnected) {
+    appState.micMuted = !appState.micMuted;
+    audioEngine.setMuted(appState.micMuted);
+    if (appState.micMuted) {
+      wsSend({ type: 'audio_end' });
+    }
+    updatePowerControls();
+    return;
   }
-  updatePowerControls();
+
+  if (appState.localVoiceMode) {
+    if (!audioEngine.localListening) {
+      // Retry local speech recognition cleanly after a previous error
+      appState.micMuted = false;
+      updatePowerControls();
+      setReactorUI('local', 'LOCAL VOICE', '로컬 음성 인식 다시 연결 중...');
+      startLocalVoiceChannel();
+      return;
+    }
+    appState.micMuted = !appState.micMuted;
+    audioEngine.setLocalMuted(appState.micMuted);
+    updatePowerControls();
+    setReactorUI(
+      'local',
+      appState.micMuted ? 'MIC MUTED' : 'LOCAL VOICE',
+      appState.micMuted ? '마이크 음소거됨 — 텍스트 명령은 계속 사용 가능' : '로컬 음성 명령 수신 중'
+    );
+  }
 });
 
 els.btnCamera.addEventListener('click', () => startVisionStream('camera'));
@@ -792,16 +845,27 @@ els.btnWake.addEventListener('click', () => {
   if (audioEngine.wakeEnabled) {
     audioEngine.stopWakeWord();
     els.btnWake.classList.remove('active');
+    setReactorUI('standby', 'STANDBY', '아크 리액터를 클릭하여 기동');
     appendLog('system', 'WAKE WORD', '"자비스" 호출어 대기 모드를 해제했습니다.');
   } else {
     if (appState.liveConnected || appState.localVoiceMode) {
       powerOffJarvis();
     }
-    const ok = audioEngine.startWakeWord(() => {
-      els.btnWake.classList.remove('active');
-      appendLog('system', 'WAKE TRIGGERED', '"자비스" 호출어 감지! 즉시 기동합니다.');
-      powerOnJarvis();
-    });
+    const ok = audioEngine.startWakeWord(
+      () => {
+        els.btnWake.classList.remove('active');
+        appendLog('system', 'WAKE TRIGGERED', '"자비스" 호출어 감지! 즉시 기동합니다.');
+        powerOnJarvis();
+      },
+      {
+        onError: (msg) => {
+          els.btnWake.classList.remove('active');
+          setReactorUI('standby', 'STANDBY', '아크 리액터를 클릭하여 기동');
+          setSubtitle('WAKE WORD NOTICE', msg);
+          appendLog('system', 'WAKE NOTICE', msg);
+        },
+      }
+    );
     if (ok) {
       els.btnWake.classList.add('active');
       setReactorUI('standby', 'WAKE STANDBY', '"자비스"라고 부르면 자동 기동합니다');
